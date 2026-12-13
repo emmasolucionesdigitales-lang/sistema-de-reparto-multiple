@@ -561,6 +561,139 @@ self.addEventListener('notificationclick',e=>{
   </script>
 <div id="root"></div>
 
+  <script>
+    // ══ ENVÍO A EMMA CONTROL COMERCIAL (13/12/2026) ══════════════════════
+    // Antes el botón "Enviar resumen del día" leía datos que esta app no
+    // guarda y escribía en la base de ESTA app, no en la de Emma Control, así
+    // que nunca llegaba nada. Ahora se escribe en la base de Emma Control
+    // comercial (sinc_reparto/<código>/movimientos), que es la que lee el
+    // botón 🔄 de Emma Control. Todo pasa por una cola en este dispositivo:
+    // si falla (sin señal, permisos) se reintenta solo. Los ids son fijos
+    // (por planilla y por cobro), así que reenviar SOBREESCRIBE, nunca duplica.
+    (function(){
+      var ECC_COLA = 'sr_ecc_cola_v1', ECC_ENV = 'sr_ecc_enviados_v1';
+      // Desde esta fecha, cada cobro de deuda (ficha del cliente / fiados) va
+      // a Emma Control como un ingreso propio con la fecha en que se cobró, y
+      // la planilla lo descuenta para no contarlo dos veces.
+      window.SR_ECC_CORTE = '2026-12-13';
+      var app = null, dbE = null, authE = null;
+      try {
+        app = firebase.apps.find(function(a){ return a.name === 'emma-control-comercial'; }) ||
+          firebase.initializeApp({ apiKey: 'AIzaSyBDz-IH9yrOBxkH10rpvDxZ12tyxeG_wSY', authDomain: 'sistema-de-gestion-diario.firebaseapp.com', projectId: 'sistema-de-gestion-diario' }, 'emma-control-comercial');
+        dbE = app.firestore(); authE = app.auth();
+      } catch(e){ console.warn('Emma Control init:', e); }
+      function leer(k, d){ try { var v = JSON.parse(localStorage.getItem(k) || 'null'); return v == null ? d : v; } catch(e){ return d; } }
+      function guardar(k, v){ try { localStorage.setItem(k, JSON.stringify(v)); } catch(e){} }
+      function token(){ return localStorage.getItem('sr_ec_token') || ''; }
+      function listo(){
+        if(!authE) return Promise.resolve(false);
+        if(authE.currentUser) return Promise.resolve(true);
+        return authE.signInAnonymously().then(function(){ return true; }).catch(function(){ return false; });
+      }
+      var corriendo = false;
+      // item: { k: clave única, f: firma, ops: [{id, data|null(borrar)}], cob: id de cobro (opcional) }
+      function encolar(item){
+        var c = leer(ECC_COLA, []).filter(function(x){ return x.k !== item.k; });
+        c.push(item); guardar(ECC_COLA, c);
+        setTimeout(procesar, 50);
+      }
+      function procesar(){
+        var t = token();
+        if(corriendo || !t || !dbE || (typeof navigator !== 'undefined' && navigator.onLine === false)) return Promise.resolve(0);
+        var cola = leer(ECC_COLA, []);
+        if(!cola.length) return Promise.resolve(0);
+        corriendo = true;
+        var okF = {}, enviados = leer(ECC_ENV, {}), n = 0;
+        return listo().then(function(ok){
+          if(!ok) return;
+          var ref = dbE.collection('sinc_reparto').doc(t).collection('movimientos');
+          return cola.reduce(function(p, item){
+            return p.then(function(){
+              var b = dbE.batch();
+              (item.ops || []).forEach(function(o){ if(o.data) b.set(ref.doc(o.id), o.data); else b.delete(ref.doc(o.id)); });
+              return b.commit().then(function(){
+                okF[item.k] = item.f; n++;
+                if(item.cob != null) enviados[String(item.cob)] = { firma: item.f, ts: Date.now() };
+              }).catch(function(e){ console.warn('✗ Emma Control:', e && e.code || e); item.intentos = (item.intentos || 0) + 1; });
+            });
+          }, Promise.resolve());
+        }).catch(function(){}).then(function(){
+          // Releer: mientras se mandaba pudo entrar algo nuevo. Sale solo lo
+          // que se mandó tal cual estaba.
+          var ahora = leer(ECC_COLA, []).filter(function(x){ return okF[x.k] !== x.f; });
+          var SEIS = 183 * 864e5;
+          Object.keys(enviados).forEach(function(k){ if(Date.now() - (enviados[k].ts || 0) > SEIS) delete enviados[k]; });
+          guardar(ECC_COLA, ahora); guardar(ECC_ENV, enviados);
+          localStorage.setItem('sr_ec_ultima', new Date().toLocaleString('es-AR'));
+          corriendo = false;
+          if(n) console.log('✅ Emma Control: ' + n + ' envío(s)');
+          if(window.dispatchEvent) try { window.dispatchEvent(new Event('sr-ecc')); } catch(e){}
+          return n;
+        });
+      }
+      function limpiaId(s){ return String(s || '').normalize('NFD').replace(/[^A-Za-z0-9]/g, '').toLowerCase(); }
+      // Planilla: ingresos (efectivo y transferencia por separado) y gastos.
+      function enviarPlanilla(fecha, dia, repartoId, ingresos, gastos){
+        if(!token() || !/^\d{4}-\d{2}-\d{2}$/.test(fecha || '')) return;
+        var suf = fecha.replace(/-/g, '') + '_' + (limpiaId(repartoId) || 'r') + '_' + (limpiaId(dia) || 'd');
+        var base = { tipo: 'ingreso', ent: 'negocio', cat: 'Reparto', fecha: fecha, origen: 'reparto', _ts: Date.now() };
+        var ops = [];
+        var pon = function(id, monto, metodo){
+          if(monto > 0) ops.push({ id: id, data: Object.assign({}, base, { id: id, desc: 'Reparto ' + (dia || '') + ' ' + fecha + ' (' + metodo + ')', monto: Math.round(monto), metodo: metodo }) });
+          else ops.push({ id: id, data: null });
+        };
+        pon('sr_ing_ef_' + suf, ingresos.efectivo, 'efectivo');
+        pon('sr_ing_tr_' + suf, ingresos.transferencia, 'transferencia');
+        var lista = (gastos || []).filter(function(g){ return Number(g.monto) > 0; });
+        for(var i = 0; i < Math.max(lista.length + 10, 10); i++){
+          var gId = 'sr_gas_' + suf + '_' + i, g = lista[i];
+          ops.push(g ? { id: gId, data: { id: gId, tipo: 'gasto', ent: 'negocio', desc: g.desc || 'Gasto reparto', monto: Math.round(Number(g.monto)), cat: g.cat || 'Otros', fecha: fecha, metodo: g.metodo || 'efectivo', origen: 'reparto', _ts: Date.now() } } : { id: gId, data: null });
+        }
+        encolar({ k: 'pl_' + suf, f: String(Date.now()), ops: ops });
+      }
+      // ¿Este cobro va aparte (uno por uno) en vez de dentro de la planilla?
+      function esAparte(v){ return !!(v && v._esCobro && (v.fechaKey || '') >= window.SR_ECC_CORTE); }
+      // Lo que tiene que quedar en Emma Control para un cobro ('' = nada).
+      function firmaCobro(v){
+        var monto = Math.round(Number(v.pagadoNum) || 0);
+        var esTr = v.pago === 'transferencia';
+        if(monto <= 0 || (esTr && !v.transConfirmada) || (v.pago !== 'contado' && !esTr)) return '';
+        return monto + '|' + v.pago + '|' + v.fechaKey + '|' + (v.cliente || '');
+      }
+      function enviarCobro(v, borrar){
+        if(!token() || !v || v.id == null) return;
+        var id = 'sr_cob_' + String(v.id), f = borrar ? '' : firmaCobro(v);
+        var data = null;
+        if(f){
+          var monto = Math.round(Number(v.pagadoNum) || 0), esTr = v.pago === 'transferencia';
+          data = { id: id, tipo: 'ingreso', ent: 'negocio', cat: 'Reparto', fecha: v.fechaKey,
+            desc: 'Reparto — Cobro ' + (v.cliente || 'cliente') + ' (' + (esTr ? 'transferencia' : 'efectivo') + ')',
+            monto: esTr ? monto - Math.round(monto * 0.025) : monto, metodo: esTr ? 'transferencia' : 'efectivo', origen: 'reparto', _ts: Date.now() };
+        }
+        encolar({ k: 'cob_' + v.id, f: f, cob: v.id, ops: [{ id: id, data: data }] });
+      }
+      // Compara los cobros aparte con lo ya mandado desde este dispositivo y
+      // encola solo lo que cambió (nuevo, monto editado, transferencia
+      // confirmada o desmarcada).
+      function revisarCobros(ventas){
+        if(!token()) return;
+        var env = leer(ECC_ENV, {}), cola = leer(ECC_COLA, []), enCola = {};
+        cola.forEach(function(x){ if(x.cob != null) enCola[String(x.cob)] = x.f; });
+        (ventas || []).forEach(function(v){
+          if(!esAparte(v)) return;
+          var f = firmaCobro(v), k = String(v.id);
+          var ya = enCola.hasOwnProperty(k) ? enCola[k] : (env[k] ? env[k].firma : undefined);
+          if(ya === f || (ya === undefined && f === '')) return;
+          enviarCobro(v, false);
+        });
+      }
+      function pendientes(){ return leer(ECC_COLA, []).length; }
+      window.srECC = { enviarPlanilla: enviarPlanilla, enviarCobro: enviarCobro, revisarCobros: revisarCobros, esAparte: esAparte, procesar: procesar, pendientes: pendientes };
+      window.addEventListener('online', function(){ procesar(); });
+      setInterval(function(){ procesar(); }, 5 * 60 * 1000);
+      setTimeout(procesar, 4000);
+    })();
+  </script>
 <script src="js/01-temas.js?v=20260811e"></script>
 <script src="js/02-constantes.js?v=20260811e"></script>
 <script src="js/03-utils.js?v=20260811e"></script>
@@ -568,7 +701,7 @@ self.addEventListener('notificationclick',e=>{
 <script src="js/05-licencias.js?v=20260811e"></script>
 <script src="js/06-portada.js?v=20260811e"></script>
 <script src="js/07-stock.js?v=20260811e"></script>
-<script src="js/08-menu.js?v=20261213b"></script>
+<script src="js/08-menu.js?v=20261213c"></script>
 <script src="js/09-clientes.js?v=20260811e"></script>
 <script src="js/10-ventas.js?v=20260811e"></script>
 <script src="js/11-promocion.js?v=20260811e"></script>
@@ -576,7 +709,7 @@ self.addEventListener('notificationclick',e=>{
 <script src="js/13-resumen.js?v=20260811e"></script>
 <script src="js/14-roles.js?v=20260811e"></script>
 <script src="js/15-config.js?v=20260811e"></script>
-<script src="js/16-extras.js?v=20260811e"></script>
-<script src="js/17-app.js?v=20260811e"></script>
+<script src="js/16-extras.js?v=20261213c"></script>
+<script src="js/17-app.js?v=20261213c"></script>
 </body>
 </html>

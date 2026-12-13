@@ -170,62 +170,57 @@ function generarEnlaceActivacion(reparto, negocioId) {
 // ════════════════════════════════════════════════════════════════════
 
 function VincularEmmaControl() {
+  // 13/12/2026: el envío ahora es automático (al guardar la planilla, al
+  // cerrar el día y con cada cobro de deuda) y va a la base de Emma Control
+  // comercial. Acá solo se pega el código y se ve si quedó algo sin mandar.
   const [token, setToken] = React.useState(() => localStorage.getItem('sr_ec_token') || '');
+  const [codigo, setCodigo] = React.useState('');
   const [enviando, setEnviando] = React.useState(false);
+  const [pend, setPend] = React.useState(() => window.srECC ? window.srECC.pendientes() : 0);
   const [ultimaSync, setUltimaSync] = React.useState(() => localStorage.getItem('sr_ec_ultima') || '');
-  const db = window.firebaseDB;
-  const guardarToken = t => {
-    setToken(t);
-    localStorage.setItem('sr_ec_token', t);
-  };
-  const resetToken = () => {
-    setToken('');
-    localStorage.removeItem('sr_ec_token');
-    localStorage.removeItem('sr_ec_ultima');
-  };
-  const enviarResumenDia = async () => {
-    if (!token || !db) {
-      alert('Ingresá el código de Emma Control primero');
+  React.useEffect(() => {
+    const f = () => {
+      setPend(window.srECC ? window.srECC.pendientes() : 0);
+      setUltimaSync(localStorage.getItem('sr_ec_ultima') || '');
+      setToken(localStorage.getItem('sr_ec_token') || '');
+    };
+    window.addEventListener('sr-ecc', f);
+    const t = setInterval(f, 3000);
+    return () => {
+      window.removeEventListener('sr-ecc', f);
+      clearInterval(t);
+    };
+  }, []);
+  const vincular = () => {
+    const t = String(codigo || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (t.length < 3 || t.length > 16) {
+      alert('⚠️ Ese código no parece válido. Copialo tal cual de Emma Control.');
       return;
     }
+    localStorage.setItem('sr_ec_token', t);
+    setToken(t);
+    if (window._srGuardarTokenEC) window._srGuardarTokenEC(t);
+    setCodigo('');
+    alert('✅ Vinculado. Desde ahora la planilla y los cobros se mandan solos a Emma Control.');
+  };
+  const desvincular = () => {
+    if (!window.confirm('¿Desvincular Emma Control? Dejan de mandarse los movimientos en todos los celulares.')) return;
+    localStorage.removeItem('sr_ec_token');
+    localStorage.removeItem('sr_ec_ultima');
+    setToken('');
+    if (window._srGuardarTokenEC) window._srGuardarTokenEC('');
+  };
+  const enviarAhora = async () => {
+    if (!window.srECC) return;
     setEnviando(true);
     try {
-      const hoy = new Date().toLocaleDateString('es-AR');
-      const ventas = JSON.parse(localStorage.getItem('cat_ventas') || '[]');
-      const gastos = JSON.parse(localStorage.getItem('cat_gastos') || '[]');
-      const ventasHoy = ventas.filter(v => v.fecha === hoy);
-      const gastosHoy = gastos.filter(g => g.fecha === hoy);
-      const totalVentas = ventasHoy.reduce((s, v) => s + (v.total || 0), 0);
-      const totalGastos = gastosHoy.reduce((s, g) => s + (g.monto || 0), 0);
-      const movs = [...ventasHoy.map(v => ({
-        id: 'venta_' + v.id,
-        tipo: 'ingreso',
-        monto: v.total || 0,
-        descripcion: 'Venta reparto: ' + (v.cliente || ''),
-        fecha: hoy,
-        origen: 'reparto'
-      })), ...gastosHoy.map(g => ({
-        id: 'gasto_' + g.id,
-        tipo: 'egreso',
-        monto: g.monto || 0,
-        descripcion: 'Gasto reparto: ' + (g.concepto || ''),
-        fecha: hoy,
-        origen: 'reparto'
-      }))];
-      const batch = db.batch();
-      movs.forEach(m => {
-        const ref = db.collection('sinc_reparto').doc(token).collection('movimientos').doc(m.id);
-        batch.set(ref, m);
-      });
-      await batch.commit();
-      const ahora = new Date().toLocaleString('es-AR');
-      setUltimaSync(ahora);
-      localStorage.setItem('sr_ec_ultima', ahora);
-      alert('✅ Resumen enviado a Emma Control\nVentas: $' + totalVentas.toLocaleString('es-AR') + '\nGastos: $' + totalGastos.toLocaleString('es-AR'));
-    } catch (e) {
-      alert('Error al enviar: ' + e.message);
-    }
+      await window.srECC.procesar();
+    } catch (e) {}
     setEnviando(false);
+    const n = window.srECC.pendientes();
+    setPend(n);
+    setUltimaSync(localStorage.getItem('sr_ec_ultima') || '');
+    alert(n === 0 ? '✅ Todo enviado a Emma Control' : '⚠️ Quedan ' + n + ' envío(s) sin mandar. Revisá la conexión; se reintenta solo.');
   };
   const s = {
     card: {
@@ -235,16 +230,15 @@ function VincularEmmaControl() {
       marginBottom: 12,
       border: '1px solid var(--color-border-secondary)'
     },
-    title: {
-      fontSize: 11,
-      fontWeight: 700,
-      color: 'var(--color-text-secondary)',
-      marginBottom: 10,
-      textTransform: 'uppercase',
-      letterSpacing: '0.04em'
+    texto: {
+      fontSize: 13,
+      color: 'var(--color-text-primary)',
+      lineHeight: 1.5,
+      marginBottom: 10
     },
     input: {
       width: '100%',
+      boxSizing: 'border-box',
       background: 'var(--color-background-tertiary)',
       border: '1px solid var(--color-border-secondary)',
       borderRadius: 10,
@@ -253,8 +247,9 @@ function VincularEmmaControl() {
       color: 'var(--color-text-primary)',
       outline: 'none',
       fontFamily: 'monospace',
-      letterSpacing: '0.1em',
+      letterSpacing: '0.15em',
       textAlign: 'center',
+      textTransform: 'uppercase',
       marginBottom: 10
     },
     btn: {
@@ -262,8 +257,8 @@ function VincularEmmaControl() {
       padding: 12,
       borderRadius: 10,
       border: 'none',
-      background: 'var(--color-accent-primary)',
-      color: 'white',
+      background: '#185FA5',
+      color: '#fff',
       fontSize: 14,
       fontWeight: 700,
       cursor: 'pointer',
@@ -281,68 +276,49 @@ function VincularEmmaControl() {
       cursor: 'pointer'
     },
     muted: {
-      fontSize: 11,
-      color: 'var(--color-text-tertiary)',
+      fontSize: 12,
+      color: 'var(--color-text-secondary)',
       textAlign: 'center',
       marginBottom: 8
     }
   };
-  return /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
+  return /*#__PURE__*/React.createElement("div", {
     style: s.card
-  }, /*#__PURE__*/React.createElement("div", {
-    style: s.title
-  }, "🔗 Vincular con Emma Control"), !token ? /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
-    style: {
-      fontSize: 13,
-      color: 'var(--color-text-secondary)',
-      lineHeight: 1.6,
-      marginBottom: 12
-    }
-  }, "Ingresá el código de sincronización que generaste en Emma Control → Config → Vincular con App de Reparto."), /*#__PURE__*/React.createElement("input", {
+  }, !token ? /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
+    style: s.texto
+  }, "Copiá el código de Emma Control → Config → Vincular con App de Reparto y pegalo acá."), /*#__PURE__*/React.createElement("input", {
     style: s.input,
-    placeholder: "Código (ej: AB12CD34)",
-    maxLength: 8,
-    onChange: e => guardarToken(e.target.value.toUpperCase())
+    placeholder: "Ej: AB12CD34",
+    value: codigo,
+    autoCapitalize: "characters",
+    onChange: e => setCodigo(e.target.value)
   }), /*#__PURE__*/React.createElement("button", {
     style: s.btn,
-    onClick: () => {
-      if (token.length >= 6) alert('✅ Código guardado!');else alert('⚠️ Ingresá el código completo');
-    }
-  }, "Vincular")) : /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
-    style: s.muted
-  }, "Vinculado con Emma Control"), /*#__PURE__*/React.createElement("div", {
+    onClick: vincular
+  }, "🔗 Vincular")) : /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
+    style: s.texto
+  }, "✅ Vinculado. La planilla (al guardarla o cerrar el día) y los cobros de deuda se mandan solos a Emma Control."), /*#__PURE__*/React.createElement("div", {
     style: {
       ...s.input,
-      marginBottom: 10,
-      fontSize: 22,
+      fontSize: 20,
       letterSpacing: '0.2em',
-      color: 'var(--color-accent-primary)'
+      color: 'var(--color-text-primary)',
+      fontWeight: 700
     }
-  }, token), /*#__PURE__*/React.createElement("button", {
+  }, token), /*#__PURE__*/React.createElement("div", {
+    style: {
+      ...s.muted,
+      color: pend > 0 ? '#b45309' : 'var(--color-text-secondary)',
+      fontWeight: pend > 0 ? 700 : 400
+    }
+  }, pend > 0 ? '⏳ ' + pend + ' envío(s) esperando conexión' : '✓ Nada pendiente', ultimaSync ? ' · Último intento: ' + ultimaSync : ''), /*#__PURE__*/React.createElement("button", {
     style: s.btn,
-    onClick: enviarResumenDia,
+    onClick: enviarAhora,
     disabled: enviando
-  }, enviando ? '⏳ Enviando...' : '📤 Enviar resumen del día a Emma Control'), ultimaSync && /*#__PURE__*/React.createElement("div", {
-    style: s.muted
-  }, "Última sincronización: ", ultimaSync), /*#__PURE__*/React.createElement("button", {
+  }, enviando ? '⏳ Enviando...' : '📤 Enviar pendientes ahora'), /*#__PURE__*/React.createElement("button", {
     style: s.btnRed,
-    onClick: () => {
-      if (window.confirm('¿Desvincular Emma Control?')) resetToken();
-    }
-  }, "🗑️ Desvincular"))), /*#__PURE__*/React.createElement("div", {
-    style: {
-      ...s.card,
-      background: 'rgba(59,130,246,0.05)'
-    }
-  }, /*#__PURE__*/React.createElement("div", {
-    style: s.title
-  }, "ℹ️ Cómo funciona"), /*#__PURE__*/React.createElement("div", {
-    style: {
-      fontSize: 12,
-      color: 'var(--color-text-secondary)',
-      lineHeight: 1.7
-    }
-  }, "1. Generá un código en ", /*#__PURE__*/React.createElement("strong", null, "Emma Control → Config → Vincular"), /*#__PURE__*/React.createElement("br", null), "2. Pegalo aquí y tocá Vincular", /*#__PURE__*/React.createElement("br", null), "3. Al terminar el día tocá ", /*#__PURE__*/React.createElement("strong", null, "Enviar resumen"), /*#__PURE__*/React.createElement("br", null), "4. Los movimientos aparecen en Emma Control automáticamente")));
+    onClick: desvincular
+  }, "🗑️ Desvincular")));
 }
 async function comprimirLogoBase64(file, maxW = 400, maxH = 400, quality = 0.75) {
   return new Promise((res, rej) => {

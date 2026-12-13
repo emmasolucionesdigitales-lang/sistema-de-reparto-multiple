@@ -2974,6 +2974,31 @@ function PlanillaDelDia({
     gastos: d.gastos.filter((_, j) => j !== i)
   }));
   const totalGastos = (datos.gastos || []).reduce((a, g) => a + num(g.monto), 0);
+  // Manda a Emma Control comercial (13/12/2026) los ingresos del día
+  // (efectivo y transferencia por separado, igual que La Catalina) y los
+  // gastos confirmados. Se llama al guardar la planilla y al cerrar el día.
+  // Los cobros de deuda que van aparte (uno por uno, ver index.html) se
+  // descuentan para no contarlos dos veces.
+  const enviarAEmmaControl = () => {
+    try {
+      if (!window.srECC || !localStorage.getItem("sr_ec_token")) return;
+      const montoV = v => (v.pagadoNum != null ? v.pagadoNum : v.neto) || 0;
+      const aparte = (lista, pago) => lista.filter(v => window.srECC.esAparte(v) && v.pago === pago).reduce((a, v) => a + montoV(v), 0);
+      const trPropia = cobTransBruto - aparte(ventasPropias, "transferencia");
+      const trExtra = extraTrans - aparte(ventasExtraDia, "transferencia");
+      const efectivo = Math.round(cobEfectivo + extraEfectivo - aparte(ventasPropias, "contado") - aparte(ventasExtraDia, "contado") - totalVentaLlenar);
+      const transferencia = Math.round(trPropia - Math.round(trPropia * 0.025) + trExtra - Math.round(trExtra * 0.025));
+      const gastosEC = (datos.gastos || []).filter(g => g.confirmado && num(g.monto) > 0).map(g => ({
+        desc: (g.cat ? g.cat.charAt(0).toUpperCase() + g.cat.slice(1) : "Gasto") + (g.desc ? " · " + g.desc : "") + " (reparto)",
+        monto: num(g.monto),
+        cat: g.cat ? g.cat.charAt(0).toUpperCase() + g.cat.slice(1) : "Otros",
+        metodo: "efectivo"
+      }));
+      window.srECC.enviarPlanilla(fecha, dia, repartoId, { efectivo, transferencia }, gastosEC);
+    } catch (e) {
+      console.error("Envío a Emma Control:", e);
+    }
+  };
   const efectivo = num(datos.efectivo),
     fiado = num(datos.fiado),
     retenciones = num(datos.retenciones);
@@ -3224,6 +3249,7 @@ function PlanillaDelDia({
         _cierreDiffs: diffs
       } : {})
     });
+    enviarAEmmaControl();
     // El envío del informe queda DESACOPLADO de confirmar los envases: acá
     // solo se cierra el día y se actualiza el stock. El informe (con la
     // copia/foto de la planilla) se manda aparte, cuando el dueño toque el
@@ -4531,7 +4557,10 @@ function PlanillaDelDia({
     }
   }, fmt(ganancia))))), /*#__PURE__*/React.createElement("button", {
     style: s.btnPrimary,
-    onClick: () => onGuardar({...datos, efectivo: String(Math.round(cobEfectivo)), fiado: String(Math.round(cobFiado)), retenciones: String(cobTransDesc)})
+    onClick: () => {
+      onGuardar({...datos, efectivo: String(Math.round(cobEfectivo)), fiado: String(Math.round(cobFiado)), retenciones: String(cobTransDesc)});
+      enviarAEmmaControl();
+    }
   }, "Guardar planilla"), !yaCerrado ? /*#__PURE__*/React.createElement("button", {
     style: {
       width: "100%",

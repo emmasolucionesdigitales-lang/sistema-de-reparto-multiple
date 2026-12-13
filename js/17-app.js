@@ -1073,6 +1073,10 @@ function AppPrincipal({
       if (data.horaAvisoCierre) localStorage.setItem("rm_hora_notif_cierre", data.horaAvisoCierre);
       if (data.horasAvisoTrans) localStorage.setItem("rm_horas_notif_trans", JSON.stringify(data.horasAvisoTrans));
       if (data.diasAvisoMant) localStorage.setItem("rm_dias_notif_mant", data.diasAvisoMant.join(','));
+      if (typeof data.ecSincToken === "string") {
+        window._srEcTokenNube = data.ecSincToken;
+        if (data.ecSincToken && !localStorage.getItem("sr_ec_token")) localStorage.setItem("sr_ec_token", data.ecSincToken);
+      }
       if (data.zonasReparto && Object.keys(data.zonasReparto).length) setZonasReparto(data.zonasReparto);
       if (data.repartos?.length) {
         setRepartos(data.repartos);
@@ -1212,6 +1216,14 @@ function AppPrincipal({
   const ultimoEditadoRef = React.useRef({
     firma: null,
     ts: 0
+  });
+  // Cobros de deuda → Emma Control comercial, uno por uno (13/12/2026).
+  // Solo encola lo que cambió desde el último envío de este dispositivo.
+  React.useEffect(() => {
+    if (window.srECC) window.srECC.revisarCobros(ventas);
+  }, [ventas]);
+  window._srGuardarTokenEC = t => syncData({
+    ecSincToken: t
   });
   const ultimoClienteBorradoRef = React.useRef({
     id: null,
@@ -1565,7 +1577,10 @@ function AppPrincipal({
           return ['13:00', '19:00'];
         }
       })(),
-      diasAvisoMant: overrides.diasAvisoMant || (localStorage.getItem('rm_dias_notif_mant') || '3,2,1,0').split(',').map(n => parseInt(n.trim(), 10)).filter(n => !isNaN(n))
+      diasAvisoMant: overrides.diasAvisoMant || (localStorage.getItem('rm_dias_notif_mant') || '3,2,1,0').split(',').map(n => parseInt(n.trim(), 10)).filter(n => !isNaN(n)),
+      // Código de Emma Control: compartido para que todos los celulares del
+      // negocio manden (13/12/2026).
+      ecSincToken: overrides.ecSincToken !== undefined ? overrides.ecSincToken : localStorage.getItem('sr_ec_token') || window._srEcTokenNube || ''
     };
     estadoRef.current = data;
     debounceSave(() => {
@@ -2454,6 +2469,10 @@ function AppPrincipal({
     });
     // Guardar lo borrado para poder "Deshacer" — antes de tocar nada
     const ventasBorradas = ventas.filter(x => idsABorrar.has(x.id));
+    // Cobro que ya fue a Emma Control por su cuenta: sacarlo de allá también.
+    if (window.srECC) ventasBorradas.forEach(x => {
+      if (window.srECC.esAparte(x)) window.srECC.enviarCobro(x, true);
+    });
     // Dejar constancia en Auditoría (Config → Respaldo) de qué se borró —
     // una vez que sale de `ventas` no queda rastro en el historial del
     // cliente, así que si no se registra acá se pierde del todo.
