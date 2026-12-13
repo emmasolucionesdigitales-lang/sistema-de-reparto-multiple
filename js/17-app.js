@@ -1078,6 +1078,7 @@ function AppPrincipal({
         if (data.ecSincToken && !localStorage.getItem("sr_ec_token")) localStorage.setItem("sr_ec_token", data.ecSincToken);
       }
       if (data.zonasReparto && Object.keys(data.zonasReparto).length) setZonasReparto(data.zonasReparto);
+      if (window.flcRestaurarVehiculo) window.flcRestaurarVehiculo(data);
       if (data.repartos?.length) {
         setRepartos(data.repartos);
         try {
@@ -1568,6 +1569,8 @@ function AppPrincipal({
       mantVeh: overrides.mantVeh || mantVehActual,
       histPrecios: overrides.histPrecios || histPreciosActual,
       zonasReparto: overrides.zonasReparto || prevData.zonasReparto || {},
+      costosVehiculo: overrides.costosVehiculo || prevData.costosVehiculo || (window.flcLeer ? window.flcLeer("costos_vehiculo_v1", undefined) : undefined),
+      casaUbicacion: overrides.casaUbicacion || prevData.casaUbicacion || (window.flcLeer ? window.flcLeer("casa_ubicacion_v1", undefined) : undefined),
       repartos: overrides.repartos || prevData.repartos || [],
       horaAvisoCierre: overrides.horaAvisoCierre || localStorage.getItem('rm_hora_notif_cierre') || '18:00',
       horasAvisoTrans: overrides.horasAvisoTrans || (() => {
@@ -1931,6 +1934,9 @@ function AppPrincipal({
     }, '', `#${p}`);
   };
   window._lcIrInicio = () => irA("menu");
+  window._flcIrA = irA;
+  window._flcClientes = clientes;
+  window._flcColDatos = () => negocioId ? window.db.collection("negocios").doc(negocioId).collection("datos") : null;
 
   // Handle back button
   React.useEffect(() => {
@@ -2263,7 +2269,7 @@ function AppPrincipal({
     };
 
     // UNA sola venta — sin duplicar
-    saveVentas(prev => [...prev, nuevaVenta]);
+    saveVentas(prev => window.flcAplicarCobro && !nuevaVenta._esCambio && (Number(nuevaVenta.saldoDelta) || 0) > 0 ? window.flcAplicarCobro(prev, nuevaVenta, Number(nuevaVenta.saldoDelta) || 0, Number(c.saldo) || 0) : [...prev, nuevaVenta]);
     saveClientes(prev => aplicarMovimientoEnvases(prev, ventas, c.id, nuevaVenta.envPrest, nuevaVenta.envDev).map(c2 => c2.id === c.id ? {
       ...c2,
       ...fijosAutoAjuste,
@@ -2498,6 +2504,10 @@ function AppPrincipal({
     deshacerTimerRef.current = setTimeout(() => setDeshacerVenta(null), 8000);
     saveVentas(prev => {
       let nv = prev.filter(x => !idsABorrar.has(x.id));
+      // Si se borra un cobro, las ventas fiado que había saldado vuelven a quedar debiendo.
+      if (window.flcRevertirCobro) ventasBorradas.forEach(b => {
+        if (b._montosAplicados) nv = window.flcRevertirCobro(nv, b._montosAplicados);
+      });
       nv = nv.filter(x => !(x._esMixtoTrans && x._mixtoDe !== undefined && !nv.some(y => y.id === x._mixtoDe)));
       return nv;
     });
@@ -2514,7 +2524,7 @@ function AppPrincipal({
       clienteId,
       ajusteTotal
     } = deshacerVenta;
-    saveVentas(prev => [...prev, ...ventasBorradas]);
+    saveVentas(prev => window.flcReaplicarBorradas ? window.flcReaplicarBorradas([...prev, ...ventasBorradas], ventasBorradas) : [...prev, ...ventasBorradas]);
     saveClientes(prev => {
       let out = prev;
       ventasBorradas.forEach(vb => {
@@ -2560,7 +2570,10 @@ function AppPrincipal({
     // netDeltaCambio: cuánto CAMBIA el saldo por esta edición — es un delta
     // puro, no depende del saldo actual del cliente (seguro de aplicar
     // después sobre el saldo más reciente, en vez del que había al abrir).
-    const netDeltaCambio = calc.saldoDelta - vV.saldoDelta;
+    // Un fiado que ya se cobró (todo o en parte) y ahora se pasa a otra forma de
+    // pago: esa plata ya entró con el cobro, no se cuenta de nuevo.
+    const montoYaCobradoFlc = window.flcMontoYaCobrado ? window.flcMontoYaCobrado(vV, esMixto ? "mixto" : pago) : 0;
+    const netDeltaCambio = calc.saldoDelta - vV.saldoDelta - montoYaCobradoFlc;
     // Dejar constancia en Auditoría del antes/después — al editar se pisa
     // el valor viejo de la venta sin dejar rastro en el historial normal.
     if (vV.pago !== (esMixto ? "mixto" : pago) || (Number(vV.neto) || 0) !== (Number(calc.neto) || 0)) {
@@ -2590,6 +2603,10 @@ function AppPrincipal({
         montoEfec: esMixto ? ef : 0,
         montoTrans: esMixto ? tr : 0,
         transConfirmada: (esMixto ? tr > 0 : pago === "transferencia") ? !!transConfirmadaNueva : false,
+        ...(montoYaCobradoFlc > 0 ? {
+          _pagada: false,
+          _montoPagadoAcum: 0
+        } : {}),
         _upd: Date.now()
       } : v);
       return nev;
@@ -2842,6 +2859,11 @@ function AppPrincipal({
     ventasPendientesTransfer: ventas.filter(v => v.dia === diaActual && (v.pago === "transferencia" || v.pago === "mixto" && (Number(v.montoTrans) || 0) > 0) && !v.transConfirmada).length
   }), pantalla === "selectorFechaPlanilla" && /*#__PURE__*/React.createElement(SelectorFecha, {
     dia: diaActual,
+    onIrGeneral: (fk, fo) => {
+      setFechaActual(fk);
+      setFechaObj(fo);
+      irA("planillaGeneral");
+    },
     repartoId: repartoActual?.id,
     planillas: planillas,
     ventas: ventas.filter(v => {
@@ -2915,6 +2937,11 @@ function AppPrincipal({
     onEditarCarga: () => irA("inicioReparto")
   }), pantalla === "selectorFechaClientes" && /*#__PURE__*/React.createElement(SelectorFecha, {
     dia: diaActual,
+    onIrGeneral: (fk, fo) => {
+      setFechaActual(fk);
+      setFechaObj(fo);
+      irA("planillaGeneral");
+    },
     repartoId: repartoActual?.id,
     planillas: planillas,
     ventas: ventas.filter(v => {
@@ -3203,7 +3230,7 @@ function AppPrincipal({
         _esCobro: true,
         _upd: Date.now()
       };
-      saveVentas(prev => [...prev, vt]);
+      saveVentas(prev => window.flcAplicarCobro ? window.flcAplicarCobro(prev, vt, monto, vt.saldoAntes) : [...prev, vt]);
       saveClientes(prev => prev.map(x => x.id === c.id ? {
         ...x,
         saldo: (Number(x.saldo) || 0) + monto
@@ -3652,7 +3679,7 @@ function AppPrincipal({
         _esCobro: true,
         _upd: Date.now()
       };
-      saveVentas(prev => [...prev, vt]);
+      saveVentas(prev => window.flcAplicarCobro ? window.flcAplicarCobro(prev, vt, monto, vt.saldoAntes) : [...prev, vt]);
       saveClientes(prev => prev.map(c => c.id === cId ? {
         ...c,
         saldo: (Number(c.saldo) || 0) + monto
@@ -3718,6 +3745,27 @@ function AppPrincipal({
       setClienteId(c.id);
       setOrigenDetalle("resumen");
       irA("detalleCliente");
+    },
+    onVolver: () => window.history.back()
+  }), pantalla === "diagnostico" && window.FlcDiagnostico && /*#__PURE__*/React.createElement(window.FlcDiagnostico, {
+    onVolver: () => window.history.back()
+  }), pantalla === "gananciaNeta" && window.FlcGananciaNeta && /*#__PURE__*/React.createElement(window.FlcGananciaNeta, {
+    ventas: ventas,
+    clientes: clientes,
+    zonasReparto: zonasReparto,
+    syncData: syncData,
+    onVolver: () => window.history.back()
+  }), pantalla === "planillaGeneral" && window.FlcPlanillaGeneral && /*#__PURE__*/React.createElement(window.FlcPlanillaGeneral, {
+    fecha: fechaActual,
+    planillas: planillas,
+    ventas: ventas,
+    clientes: clientes,
+    multi: true,
+    repartoId: repartoActual?.id,
+    onVerPlanilla: d => {
+      setDiaActual(d);
+      setOrigenFecha("planilla");
+      irA("planilla");
     },
     onVolver: () => window.history.back()
   }), pantalla === "config" && /*#__PURE__*/React.createElement(Config, {
@@ -3915,6 +3963,9 @@ class ErrorBoundary extends React.Component {
   }
   componentDidCatch(e, info) {
     console.error("App error:", e, info);
+    try {
+      if (window.logError) window.logError("pantalla", e);
+    } catch (_) {}
   }
   render() {
     if (this.state.error) return /*#__PURE__*/React.createElement("div", {

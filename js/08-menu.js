@@ -843,6 +843,12 @@ function MenuRepartos({
     sub: "Productos, precios, datos",
     fn: () => onConfig && onConfig("datos"),
     color: "#555"
+  }, {
+    ico: "📈",
+    lbl: "Ganancia neta",
+    sub: "Por día, mes y km",
+    fn: () => window._flcIrA && window._flcIrA("gananciaNeta"),
+    color: "#5b3f8c"
   }].map(({
     ico,
     lbl,
@@ -4555,7 +4561,11 @@ function PlanillaDelDia({
       fontWeight: 500,
       color: ganancia >= 0 ? "var(--color-text-success)" : "var(--color-text-danger)"
     }
-  }, fmt(ganancia))))), /*#__PURE__*/React.createElement("button", {
+  }, fmt(ganancia))), window.FlcLineaVehiculo && /*#__PURE__*/React.createElement(window.FlcLineaVehiculo, {
+    fecha: fecha,
+    ventas: ventas,
+    clientes: clientes
+  }))), /*#__PURE__*/React.createElement("button", {
     style: s.btnPrimary,
     onClick: () => {
       onGuardar({...datos, efectivo: String(Math.round(cobEfectivo)), fiado: String(Math.round(cobFiado)), retenciones: String(cobTransDesc)});

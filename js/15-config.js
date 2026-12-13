@@ -26,6 +26,7 @@ function SeguridadHuella() {
     try {
       localStorage.removeItem("sr_bio_cred");
       localStorage.removeItem("sr_bio_no");
+      if (window.flcBioApagar) window.flcBioApagar();
     } catch (e) {}
     setEnrolado(false);
     setMsg("Huella desactivada. Vas a entrar con tu PIN.");
@@ -1597,7 +1598,17 @@ function Config({
         }, uid, negocioId).then(() => alert("✅ Datos sincronizados.")).catch(() => alert("❌ Error. Verificá tu conexión."));
       }
     }
-  }, "🔄 Forzar sincronización"), /*#__PURE__*/React.createElement("button", {
+  }, "🔄 Forzar sincronización"), window._flcIrA && /*#__PURE__*/React.createElement("button", {
+    style: {
+      ...s.btn,
+      width: "100%",
+      padding: "6px",
+      fontSize: 13,
+      marginTop: 6,
+      marginBottom: 5
+    },
+    onClick: () => window._flcIrA("diagnostico")
+  }, "🩺 Diagnóstico de errores"), /*#__PURE__*/React.createElement("button", {
     style: {
       ...s.btn,
       width: "100%",

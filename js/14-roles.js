@@ -1429,7 +1429,7 @@ function AppRepartidor({
         _upd: Date.now()
       } : x);
       sync({
-        ventas: [...ventas, cobro],
+        ventas: window.flcAplicarCobro ? window.flcAplicarCobro(ventas, cobro, monto, Number(cliente.saldo) || 0) : [...ventas, cobro],
         clientes: clientesActualizados
       });
     }
