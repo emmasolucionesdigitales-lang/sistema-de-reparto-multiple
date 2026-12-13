@@ -4874,6 +4874,11 @@ function calcCobrosFueraDelDia(planillas, ventas, clientes, repartoId) {
     const e = esMixto ? Number(v.montoEfec) || 0 : v.pago === "contado" ? montoV(v) : 0;
     const t = v.pago === "transferencia" ? montoV(v) : esMixto ? Number(v.montoTrans) || 0 : 0;
     if (e + t <= 0) return;
+    // Cobro hecho el mismo día de ruta del cliente, con planilla ese día (ej.
+    // cliente marcado "no quiso" que pagó antes del cierre): entra en esa
+    // planilla, no es fuera de su día.
+    const diaCli = v.dia || diaDeCliente[v.clienteId] || "";
+    if (v._esCobro && conReparto && diaCli && diaCli === ["Domingo", "Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado"][new Date(v.fechaKey + "T12:00:00").getDay()]) return;
     const f = porFecha[v.fechaKey] || (porFecha[v.fechaKey] = {
       ef: 0,
       tr: 0,
