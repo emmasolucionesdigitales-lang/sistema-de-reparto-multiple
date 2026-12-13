@@ -2790,7 +2790,15 @@ function AppPrincipal({
     },
     onIrClientesDia: d => {
       setDiaActual(d);
-      const yaIniciado = fechaActual && planillas[claveDiaReparto(d, fechaActual, repartoActual?.id)]?.iniciado;
+      // Portado de La Catalina (bug 2026-12-10): si el día pedido es el día
+      // real de HOY, se usa la fecha de hoy aunque haya quedado guardada una
+      // fecha vieja -- si no, las ventas nuevas podían quedar en esa fecha.
+      const NOMBRES_DIA_ICD = ["Domingo", "Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado"];
+      const hoyKeyICD = new Date().toLocaleDateString("en-CA");
+      const esHoyICD = NOMBRES_DIA_ICD[new Date().getDay()] === d;
+      const fechaParaUsar = esHoyICD && fechaActual !== hoyKeyICD ? hoyKeyICD : fechaActual;
+      if (fechaParaUsar !== fechaActual) setFechaActual(fechaParaUsar);
+      const yaIniciado = fechaParaUsar && planillas[claveDiaReparto(d, fechaParaUsar, repartoActual?.id)]?.iniciado;
       setOrigenClientes(yaIniciado ? "menu" : null);
       irA(yaIniciado ? "clientes" : "selectorFechaClientes");
     }
@@ -2984,9 +2992,12 @@ function AppPrincipal({
     clientes: clientes.filter(c => c.dia === diaActual && !c._retirado && (!repartoActual || c.repartoId === repartoActual.id)),
     dia: diaActual,
     fecha: fechaActual,
-    ventas: ventas.filter(v => v.fechaKey === fechaActual && v.dia === diaActual && (!repartoActual || clientes.find(c => c.id === v.clienteId)?.repartoId === repartoActual.id)),
+    // Portado de La Catalina (2026-12-09): un cliente de este día atendido
+    // hoy en un reparto combinado con otro día ya no queda como pendiente
+    // (se filtra por fecha y reparto, no por el día en que se cargó).
+    ventas: ventas.filter(v => v.fechaKey === fechaActual && (!repartoActual || clientes.find(c => c.id === v.clienteId)?.repartoId === repartoActual.id)),
     todasVentas: ventas,
-    noVisitas: (noVisitas || []).filter(v => v.dia === diaActual && v.fecha === fechaActual && (!repartoActual || clientes.find(c => c.id === v.clienteId)?.repartoId === repartoActual.id)),
+    noVisitas: (noVisitas || []).filter(v => v.fecha === fechaActual && (!repartoActual || clientes.find(c => c.id === v.clienteId)?.repartoId === repartoActual.id)),
     productos: productos,
     onGuardarVenta: (clienteIdVenta, ...args) => registrarVenta(clienteIdVenta, ...args),
     onCambiarDispenserCliente: (id, delta) => {
